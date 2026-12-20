@@ -5,6 +5,7 @@
 #include "board.h"
 #include "config.h"
 #include "md9600.h"
+#include "remote_head_md9600.h"
 #include "spi_flash/spi_flash.h"
 #include "pins.h"
 #include "FreeRTOS.h"
@@ -323,6 +324,7 @@ void board_early_init(void)
 void board_init(void)
 {
 	PIN_WRITE(PIN_MIC_GPS_POWER, true);	// switched on: hand mic and GPS powered while the radio runs (latch drops it)
+	(void)md9600_remote_head_detect_init();
 	spi2_lock = xSemaphoreCreateMutex();
 	md9600_power.init();
 	md9600_flash_init();

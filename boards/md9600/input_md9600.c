@@ -11,6 +11,7 @@
 #include "input/keymatrix/keymatrix.h"
 #include "input/quadrature/quadrature.h"
 #include "input/adckeys/adckeys.h"
+#include "remote_head_md9600.h"
 
 #define ENC_IRQ_PRIORITY	6	// at or below the RTOS max syscall level 5: no RTOS calls in the handler anyway
 #define ROWS			4u
@@ -90,6 +91,11 @@ static void init(void)
 	stm32_pin_in(PIN_PORT(PIN_PTT), PIN_MASK(PIN_PTT), GPIO_PULLUP);
 	adckeys_init(&mic_state);
 
+	hal_delay_us(10);
+	if (md9600_remote_head_active()) {
+		return;	// PB10/PB11 already owned by USART3; skip local encoder EXTI
+	}
+
 	// Encoder: pull-ups (the board's own are not known), EXTI10 / EXTI11 on port B, both edges. Two steps per detent,
 	// resting where the lines differ: the first radio (2026-11-02) counted 9 of every 10 clicks with the A == B mask
 	stm32_pin_in(GPIOB, PIN_MASK(PIN_ENC_A) | PIN_MASK(PIN_ENC_B), GPIO_PULLUP);
@@ -108,6 +114,39 @@ static void init(void)
 
 static uint32_t scan(void)
 {
+
+uint32_t keys = 0;
+
+	if (md9600_remote_head_active()) {
+		uint16_t rh = md9600_remote_head_keys();
+		md9600_power_key((rh & (1u << 0)) != 0);
+		if (rh & (1u << 1)) keys |= 1u << KEY_ALARM;
+		if (rh & (1u << 2)) keys |= 1u << KEY_P1;
+		if (rh & (1u << 3)) keys |= 1u << KEY_P2;
+		if (rh & (1u << 4)) keys |= 1u << KEY_P3;
+		if (rh & (1u << 5)) keys |= 1u << KEY_P4;
+		if (rh & (1u << 6)) keys |= 1u << KEY_BACK;
+		if (rh & (1u << 7)) keys |= 1u << KEY_DOWN;
+		if (rh & (1u << 8)) keys |= 1u << KEY_ENTER;
+		if (rh & (1u << 9)) keys |= 1u << KEY_UP;
+
+		if (md9600_remote_head_ptt() || !PIN_READ(PIN_PTT)) {
+			keys |= 1u << KEY_PTT;
+		}
+		uint8_t r, c;
+		if (md9600_remote_head_mic_rowcol(&r, &c)) {
+			mic_last = mic_map[r * 4u + c];
+		} else {
+			mic_last = adckeys_decode(&mic, md9600_adc_raw(MD9600_ADC_MICKEY_ROW),
+						  md9600_adc_raw(MD9600_ADC_MICKEY_COL));
+		}
+		uint8_t k = adckeys_debounce(&mic_state, mic_last, MIC_SCANS);
+		if (k != ADCKEYS_NONE) {
+			keys |= 1u << k;
+		}
+		return keys;
+	}
+
 	uint8_t idle = columns_low();
 	for (uint8_t r = 0; r < ROWS; r++) {
 		row_drive(r, true);
@@ -115,7 +154,7 @@ static uint32_t scan(void)
 		raw_rows[r] = columns_low();
 		row_drive(r, false);
 	}
-	uint32_t keys = keymatrix_decode(&matrix, idle, raw_rows);
+	keys = keymatrix_decode(&matrix, idle, raw_rows);
 	md9600_power_key((keys & (1u << KEY_POWER)) != 0);
 	keys &= ~(1u << KEY_POWER);
 	if (!PIN_READ(PIN_PTT)) {
@@ -131,6 +170,9 @@ static uint32_t scan(void)
 
 static int8_t encoder(void)
 {
+	if (md9600_remote_head_active()) {
+		return md9600_remote_head_encoder_take();
+	}
 	return quad_take(&enc, &enc_taken);
 }
 

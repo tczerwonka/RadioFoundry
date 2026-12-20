@@ -7,6 +7,7 @@
 #include "pins.h"
 #include "hal_time.h"
 #include "display/st7567/st7567.h"
+#include "remote_head_md9600.h"
 
 // TIM8 on APB2 (72 MHz): / 10 / 256 = 28 kHz PWM
 #define BL_PSC		9u
@@ -20,31 +21,49 @@ static bool ready;
 
 static void bus_begin(void)
 {
+	if (md9600_remote_head_active()) {
+		md9600_remote_head_tx_begin();
+		return;
+	}
 	md9600_spi2_lock();
 	PIN_WRITE(PIN_LCD_CS, false);
 }
 
 static void bus_end(void)
 {
+	if (md9600_remote_head_active()) {
+		md9600_remote_head_tx_end();
+		return;
+	}
 	PIN_WRITE(PIN_LCD_CS, true);
 	md9600_spi2_unlock();
 }
 
 static void bus_cmd(uint8_t c)
 {
+	if (md9600_remote_head_active()) {
+		md9600_remote_head_tx_cmd(c);
+		return;
+	}
 	PIN_WRITE(PIN_LCD_A0, false);
 	(void)stm32_spi_xfer(SPI2, &c, NULL, 1);
 }
 
 static void bus_data(const uint8_t *d, uint32_t n)
 {
+	if (md9600_remote_head_active()) {
+		md9600_remote_head_tx_data(d, n);
+		return;
+	}
 	PIN_WRITE(PIN_LCD_A0, true);
 	(void)stm32_spi_xfer(SPI2, d, NULL, n);
 }
 
 static void bus_reset(bool level)
 {
-	PIN_WRITE(PIN_LCD_RST, level);
+	if (!md9600_remote_head_active()) {
+		PIN_WRITE(PIN_LCD_RST, level);
+	}
 }
 
 static const st7567_bus_t bus = {
@@ -71,6 +90,10 @@ static const st7567_t panel = {
 
 void md9600_backlight(uint8_t percent)
 {
+	if (md9600_remote_head_active()) {
+		md9600_remote_head_set_backlight(percent);
+		return;
+	}
 	uint32_t duty;
 	if (percent == 0) {
 		duty = 0;

@@ -17,6 +17,7 @@
 #include "audio/miclevel/miclevel.h"
 #include "FreeRTOS.h"
 #include "task.h"
+#include "remote_head_md9600.h"
 
 #define STANDBY_MAGIC		0x5B1E9600u	// in RTC_BKP18R: switched off, wait for the power key
 #define SCANS			8u
@@ -61,6 +62,9 @@ static void backup_write(uint32_t v)
 // The power key alone, without the scheduler: row K0 low, column K6 read with its pull-up
 static bool power_key_now(void)
 {
+	if (md9600_remote_head_active()) {
+		return (md9600_remote_head_keys() & (1u << 0)) != 0;
+	}
 	stm32_pin_in(PIN_PORT(PIN_KEY_K6), PIN_MASK(PIN_KEY_K6), GPIO_PULLUP);
 	PIN_OUT(PIN_KEY_K0, false);
 	hal_delay_us(20);
@@ -92,12 +96,13 @@ void md9600_standby_check(void)
 	}
 	// Everything is off (board.c reset levels); the backlight and the display stay dark. The long press that switched
 	// it off is usually still held: its release must not count as the press that switches it on again
+	(void)md9600_remote_head_detect_init();
 	wait_key(false);
 	wait_key(true);
 	wait_key(false);
 	backup_write(0);
 }
-
+	
 static void init(void)
 {
 	stm32_pin_analog(GPIOA, PIN_MASK(PIN_RSSI_V) | PIN_MASK(PIN_SUPPLY) | PIN_MASK(PIN_MIC_LEVEL) |
@@ -116,6 +121,7 @@ static void latch(bool on)
 	if (on) {
 		return;
 	}
+	md9600_remote_head_power_down();
 	PIN_WRITE(PIN_APC_EN, false);
 	PIN_WRITE(PIN_T5_V, false);
 	PIN_WRITE(PIN_T5_U, false);
