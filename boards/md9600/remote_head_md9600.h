@@ -24,5 +24,6 @@ void md9600_remote_head_set_backlight(uint8_t percent);
 void md9600_remote_head_power_down(void);
 void md9600_remote_head_gps_power(bool on);
 void md9600_remote_head_gps_enable(bool on);
+void md9600_remote_head_poll_rx(void);
 
 #endif

@@ -1,13 +1,14 @@
+// SPDX-License-Identifier: MIT
+// G4EML OpenMD9600 remote head driver for TYT MD-9600 (USART3 on PB10/PB11, 250000 8N1)
 #include "remote_head_md9600.h"
+#include "config.h"
 #include "md9600.h"
 #include "pins.h"
 #include "hal_time.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <string.h>
-#include "config.h"
 
-#define REMOTE_RX_BUF_SIZE	6u	// 2 x 3-byte frames (half-transfer + transfer-complete)
 #define REMOTE_TX_BUF_SIZE	2048u
 #define REMOTE_DMA_IRQ_PRIO	6	// <= RTOS max syscall level (5); no RTOS calls in ISR
 
@@ -18,7 +19,10 @@ static volatile int32_t rh_rotary;
 static volatile uint8_t rh_mic_row = 5;
 static volatile uint8_t rh_mic_col = 4;
 
-static uint8_t rx_buf[REMOTE_RX_BUF_SIZE];
+static uint8_t rx_state;
+static uint8_t rx_cmd;
+static uint8_t rx_b1;
+
 static uint8_t tx_buf[REMOTE_TX_BUF_SIZE];
 static uint32_t tx_len;
 static volatile bool tx_busy;
@@ -68,7 +72,6 @@ static void process_rx_frame(uint8_t cmd, uint8_t b1, uint8_t b2)
 		rh_mic_col = b2;
 		break;
 	case 'G':
-		// Optional: forward b1 (and b2 if > 0) to your GPS NMEA ring buffer
 #if CONFIG_GPS
 		md9600_gps_remote_byte(b1);
 		if (b2 > 0) {
@@ -81,20 +84,44 @@ static void process_rx_frame(uint8_t cmd, uint8_t b1, uint8_t b2)
 	}
 }
 
-void DMA1_Stream1_IRQHandler(void)
+static void rx_feed_byte(uint8_t b)
 {
-	uint32_t lisr = DMA1->LISR;
-	if (lisr & DMA_LISR_HTIF1) {
-		DMA1->LIFCR = DMA_LIFCR_CHTIF1;
-		process_rx_frame(rx_buf[0], rx_buf[1], rx_buf[2]);
+	if (rx_state == 0) {
+		if (b == 'K' || b == 'M' || b == 'G') {
+			rx_cmd = b;
+			rx_state = 1;
+		}
+	} else if (rx_state == 1) {
+		rx_b1 = b;
+		rx_state = 2;
+	} else {
+		process_rx_frame(rx_cmd, rx_b1, b);
+		rx_state = 0;
 	}
-	if (lisr & DMA_LISR_TCIF1) {
-		DMA1->LIFCR = DMA_LIFCR_CTCIF1;
-		process_rx_frame(rx_buf[3], rx_buf[4], rx_buf[5]);
+}
+
+void md9600_remote_head_poll_rx(void)
+{
+	uint32_t primask = __get_PRIMASK();
+	__disable_irq();
+
+	uint32_t sr = USART3->SR;
+	while (sr & (USART_SR_RXNE | USART_SR_ORE | USART_SR_FE | USART_SR_NE)) {
+		uint8_t b = (uint8_t)USART3->DR;
+		if ((sr & USART_SR_RXNE) && !(sr & USART_SR_FE)) {
+			rx_feed_byte(b);
+		}
+		sr = USART3->SR;
 	}
-	if (lisr & (DMA_LISR_TEIF1 | DMA_LISR_DMEIF1 | DMA_LISR_FEIF1)) {
-		DMA1->LIFCR = DMA_LIFCR_CTEIF1 | DMA_LIFCR_CDMEIF1 | DMA_LIFCR_CFEIF1;
+
+	if (!primask) {
+		__enable_irq();
 	}
+}
+
+void USART3_IRQHandler(void)
+{
+	md9600_remote_head_poll_rx();
 }
 
 void DMA1_Stream3_IRQHandler(void)
@@ -117,11 +144,12 @@ bool md9600_remote_head_detect_init(void)
 	if (active) {
 		return true;
 	}
-	// Ensure K4 has its pull-up enabled before sampling
+
+	// Ensure K4 pull-up is active before sampling (K4 low = remote head attached)
 	stm32_pin_in(GPIOD, PIN_MASK(PIN_KEY_K4), GPIO_PULLUP);
 	hal_delay_us(10);
 	if (PIN_READ(PIN_KEY_K4)) {
-		return false;	// K4 high = local front panel
+		return false;
 	}
 	active = true;
 
@@ -133,41 +161,38 @@ bool md9600_remote_head_detect_init(void)
 	RCC->AHB1ENR |= RCC_AHB1ENR_DMA1EN;
 	(void)RCC->AHB1ENR;
 
-	// USART3: 250,000 baud on 36 MHz APB1 -> BRR = 36,000,000 / 250,000 = 144 (0x90)
+	// USART3: 250,000 baud on 36 MHz APB1 -> BRR = 144 (0x90)
 	USART3->CR1 = 0;
 	USART3->BRR = 36000000u / 250000u;
 	USART3->CR2 = 0;
-	USART3->CR3 = USART_CR3_DMAR | USART_CR3_DMAT;
-	USART3->CR1 = USART_CR1_UE | USART_CR1_TE | USART_CR1_RE;
-
-	// DMA1 Stream 1, Channel 4: USART3_RX, circular 6-byte double buffer
-	DMA1_Stream1->CR = 0;
-	while (DMA1_Stream1->CR & DMA_SxCR_EN) {
-	}
-	DMA1->LIFCR = DMA_LIFCR_CTCIF1 | DMA_LIFCR_CHTIF1 | DMA_LIFCR_CTEIF1 |
-		      DMA_LIFCR_CDMEIF1 | DMA_LIFCR_CFEIF1;
-	DMA1_Stream1->PAR = (uint32_t)&USART3->DR;
-	DMA1_Stream1->M0AR = (uint32_t)rx_buf;
-	DMA1_Stream1->NDTR = REMOTE_RX_BUF_SIZE;
-	DMA1_Stream1->FCR = 0;
-	DMA1_Stream1->CR = (4u << DMA_SxCR_CHSEL_Pos) | DMA_SxCR_MINC |
-			   DMA_SxCR_CIRC | DMA_SxCR_HTIE | DMA_SxCR_TCIE | DMA_SxCR_EN;
+	USART3->CR3 = USART_CR3_DMAT;	// TX via DMA1_Stream3; RX via RXNE interrupt/poll
+	(void)USART3->SR;
+	(void)USART3->DR;
+	rx_state = 0;
+	USART3->CR1 = USART_CR1_UE | USART_CR1_TE | USART_CR1_RE | USART_CR1_RXNEIE;
 
 	// DMA1 Stream 3, Channel 4: USART3_TX, normal mode
 	DMA1_Stream3->CR = 0;
 	while (DMA1_Stream3->CR & DMA_SxCR_EN) {
 	}
+	DMA1->LIFCR = DMA_LIFCR_CTCIF3 | DMA_LIFCR_CHTIF3 | DMA_LIFCR_CTEIF3 |
+		      DMA_LIFCR_CDMEIF3 | DMA_LIFCR_CFEIF3;
 	DMA1_Stream3->PAR = (uint32_t)&USART3->DR;
 	DMA1_Stream3->FCR = 0;
 	DMA1_Stream3->CR = (4u << DMA_SxCR_CHSEL_Pos) | DMA_SxCR_DIR_0 |
 			   DMA_SxCR_MINC | DMA_SxCR_TCIE;
 
-	HAL_NVIC_SetPriority(DMA1_Stream1_IRQn, REMOTE_DMA_IRQ_PRIO, 0);
-	HAL_NVIC_EnableIRQ(DMA1_Stream1_IRQn);
+	HAL_NVIC_SetPriority(USART3_IRQn, REMOTE_DMA_IRQ_PRIO, 0);
+	HAL_NVIC_EnableIRQ(USART3_IRQn);
 	HAL_NVIC_SetPriority(DMA1_Stream3_IRQn, REMOTE_DMA_IRQ_PRIO, 0);
 	HAL_NVIC_EnableIRQ(DMA1_Stream3_IRQn);
 
-	hal_delay_ms(100);	// allow initial key state packet to arrive
+	// Wait 100 ms for initial key state packet (safe in board_early_init before SysTick/RTOS)
+	for (uint32_t i = 0; i < 100u; i++) {
+		IWDG->KR = 0xAAAAu;
+		md9600_remote_head_poll_rx();
+		hal_delay_us(1000);
+	}
 	return true;
 }
 
@@ -188,10 +213,13 @@ bool md9600_remote_head_ptt(void)
 
 int8_t md9600_remote_head_encoder_take(void)
 {
+	uint32_t primask = __get_PRIMASK();
 	__disable_irq();
 	int32_t d = rh_rotary;
 	rh_rotary = 0;
-	__enable_irq();
+	if (!primask) {
+		__enable_irq();
+	}
 	if (d > 127) {
 		return 127;
 	}
@@ -206,7 +234,7 @@ bool md9600_remote_head_mic_rowcol(uint8_t *row, uint8_t *col)
 	uint8_t r = rh_mic_row;
 	uint8_t c = rh_mic_col;
 	if (r < 5 && c < 4) {
-		*row = 4u - r;	// OpenGD77 / head rows are inverted relative to mic_map[]
+		*row = 4u - r;	// Remote head rows are inverted relative to mic_map[]
 		*col = c;
 		return true;
 	}
@@ -272,7 +300,10 @@ void md9600_remote_head_power_down(void)
 		return;
 	}
 	tx_cmd2('O', 0);
-	hal_delay_ms(10);
+	tx_wait();
+	for (uint32_t i = 0; i < 10u; i++) {
+		hal_delay_us(1000);
+	}
 }
 
 void md9600_remote_head_gps_power(bool on)
