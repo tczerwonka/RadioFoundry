@@ -22,6 +22,7 @@
 #include "hostlink/hostlink_ppp.h"
 #endif
 
+
 // Both bands on every revision (hardware-md9600.md 5.1, unverified). Transmit stays refused in radio_md9600.c until
 // the revision is confirmed and the PA calibration is read
 static const band_t bands[] = {
@@ -160,7 +161,7 @@ const board_t board = {
 #endif
 #endif
 #if CONFIG_GPS
-	.gps = &stm32_gps,
+	.gps = &md9600_gps,
 #endif
 	.power = &md9600_power,
 	.flash = &stm32_spi_flash,

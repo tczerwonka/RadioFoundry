@@ -5,6 +5,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include <string.h>
+#include "config.h"
 
 #define REMOTE_RX_BUF_SIZE	6u	// 2 x 3-byte frames (half-transfer + transfer-complete)
 #define REMOTE_TX_BUF_SIZE	2048u
@@ -68,6 +69,12 @@ static void process_rx_frame(uint8_t cmd, uint8_t b1, uint8_t b2)
 		break;
 	case 'G':
 		// Optional: forward b1 (and b2 if > 0) to your GPS NMEA ring buffer
+#if CONFIG_GPS
+		md9600_gps_remote_byte(b1);
+		if (b2 > 0) {
+			md9600_gps_remote_byte(b2);
+		}
+#endif
 		break;
 	default:
 		break;

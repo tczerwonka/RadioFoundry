@@ -205,6 +205,11 @@ void md9600_dmr_tx_end(void);
 void md9600_rf_dmr_counters(uint32_t *skipped, uint32_t *unarmed, uint32_t *rx);
 #endif
 
+#if CONFIG_GPS
+extern const hal_gps_t md9600_gps;
+void md9600_gps_remote_byte(uint8_t c);
+#endif
+
 // GPS (gps_md9600.c): the module's NMEA on USART1, detected at run time (13)
 void md9600_gps_init(void);
 
